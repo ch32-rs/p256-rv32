@@ -1,9 +1,15 @@
 [package]
 name = "p256-rv32"
-version = "0.1.0"
-edition = "2021"
-description = "NIST P-256 ECDSA/ECDH for RV32IMAC, pure Rust and RV32 inline-asm backends"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "NIST P-256 (secp256r1) ECDSA and ECDH for RV32IMAC microcontrollers, with pure-Rust and assembly backends"
+readme = "README.md"
+keywords = ["p256", "ecdsa", "ecdh", "riscv", "embedded"]
+categories = ["cryptography", "embedded", "no-std"]
+include = ["src/**", "tests/**", "README.md"]
 
 [dependencies]
 

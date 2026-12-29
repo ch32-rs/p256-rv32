@@ -1,74 +1,80 @@
-# P-256 on CH582: pure-Rust vs RV32 assembly
+# p256-rv32
 
-NIST P-256 (secp256r1) ECDSA / ECDH for the WCH CH582 (QingKe V4A, RV32IMAC, 80 MHz),
-with two interchangeable arithmetic backends and an on-board benchmark.
+NIST P-256 (secp256r1) ECDSA and ECDH for 32-bit RISC-V microcontrollers, with a
+pure-Rust backend and a hand-written RV32IMAC assembly backend, plus an on-board
+benchmark on the WCH CH582.
 
-## Layout
+`no_std`, allocation-free, no external assembler or `build.rs`. This is a correctness and
+performance baseline, not a side-channel-hardened implementation (see Limitations).
 
+## Status
+
+| | |
+|---|---|
+| Curve | NIST P-256 (secp256r1) |
+| Operations | keygen (public key), ECDSA sign, ECDSA verify, ECDH |
+| Targets | RV32IMAC (`riscv32imac-unknown-none-elf`), verified on CH582 (QingKe V4A) |
+| Backends | `RustBackend` (portable 8×32-bit limb Montgomery) / `AsmBackend` (RV32IMAC assembly) |
+| API | `public_key`, `sign`, `verify`, `ecdh` — fixed-size `[u8; 32]` inputs/outputs |
+| License | MIT |
+
+## Quick start (host)
+
+```bash
+cargo test -p p256-rv32 --release
 ```
-p256-rv32/                  no_std library
-  src/mont.rs               8-limb Montgomery CIOS (reference Rust impl) + contexts for p, n
-  src/field.rs              GF(p) element, Montgomery form
-  src/scalar.rs             mod n scalar arithmetic
-  src/ec.rs                 Jacobian P-256, ECDSA sign/verify, ECDH, public key
-  src/asm.rs                AsmBackend: calls the assembly routine
-  src/mont_mul.S            fully unrolled RV32IMAC CIOS Montgomery multiply
-  tests/p256_test.rs        host tests: NIST vector + cross-check against RustCrypto p256
-firmware/                   CH582 benchmark firmware (ch5xx-hal)
-  src/main.rs               self-test + cycle benchmarks, results in RAM
-  build.rs, .cargo/         riscv32imac target, build-std=core, defmt.x link args
-ch582.yaml                  minimal probe-rs target description for CH582 (for `probe-rs attach/read`)
+
+The host tests cover the NIST P-256 test vector and cross-check keys, signatures and
+ECDH against the RustCrypto [`p256`](https://crates.io/crates/p256) crate.
+
+## Usage
+
+```rust
+use p256_rv32::{public_key, sign, verify, ecdh, RustBackend, AsmBackend};
+
+// Public key: d * G  (32-byte big-endian scalars/coordinates)
+let (qx, qy) = public_key::<RustBackend>(&d).unwrap();
+
+// ECDSA sign: z = hash, d = private key, k = caller-supplied nonce (1..n)
+let sig = sign::<AsmBackend>(&z, &d, &k);
+assert!(verify::<AsmBackend>(&z, &sig, &qx, &qy));
+
+// ECDH: x coordinate of d * Q
+let shared = ecdh::<RustBackend>(&d, &px, &py).unwrap();
 ```
 
-## Backends
+Callers provide hashing (`z`), the ECDSA nonce `k`, and randomness for key generation —
+like the original [Emill/P256-Cortex-M4](https://github.com/Emill/P256-Cortex-M4).
+The nonce must be secret, unique per key, and uniformly random in `1..n-1`
+(RFC 6979 deterministic nonces are a valid source).
 
-Both backends implement the same 8×32-bit limb Montgomery CIOS step:
-
-* **Rust** (`RustBackend`) — portable `u32`/`u64` arithmetic in `mont.rs`.
-* **Asm** (`AsmBackend`) — `mont_mul.S`: fully unrolled, t[0..7] live in `s2..s9`,
-  t8/t9 in `a6`/`a7`, each 32×32→64 product is `mul` + `mulhu`. The routine is placed in
-  `.highcode`, so qingke-rt copies it to RAM at boot (this is the single most important
-  optimisation, see below).
-
-Everything is allocation-free, constant-time shaped (no secret-dependent branches), and
-does not depend on libc `memcpy`/division helpers.
+`RustBackend` is portable and works on any 32-bit target; `AsmBackend` has a real RV32
+implementation and falls back to the Rust one on other architectures.
 
 ## Correctness
 
-Both sides are checked, and the on-board self-test runs **before** and independently of
-the timing loops:
-
-**Host (`cargo test -p p256-rv32`) — 3 tests pass**
-
-* NIST P-256 vector (`d`, `k`, `z = SHA-256("sample")`): `r`/`s` match RFC/NIST expected bytes.
-* 8 random keys/messages cross-checked against RustCrypto `p256`:
-  our signature verifies under `p256::ecdsa::VerifyingKey::verify_prehash`; its RFC6979
-  signature verifies with our `verify`; public keys match byte-for-byte; ECDH agrees both ways.
-* Tampered signatures rejected.
-
-**On the chip (CH582, Results words 12..17)**
+Verified on host (3 tests) and on the CH582 board (self-test runs before and separately
+from the timing loops):
 
 | Check | Result |
 |---|---|
-| NIST vector: pubkey rust/asm, sign rust/asm, verify rust/asm | all pass (status = `0x7f`) |
-| `mont_mul` asm vs Rust, random inputs, both moduli | 256 cases, **0 mismatches** |
-| Differential ECDSA on deterministic random `d`/`k`/`z`: rust vs asm pubkey & signature identical, both verify | 3 cases, **0 failures** |
-| Tampered signatures (flip r low bit, s low bit, r high bit) rejected | 9 checks, **0 false accepts** |
+| Host: NIST P-256 vector (`d`, `k`, SHA-256("sample")) `r`/`s` bytes | pass |
+| Host: 8 random keys/messages cross-checked both ways with RustCrypto `p256` (sig, pubkey, ECDH) | pass |
+| Host: tampered signatures rejected | pass |
+| Board: NIST vector — pubkey/sign/verify on **both** Rust and asm backends | all pass (status `0x7f`) |
+| Board: `mont_mul` asm vs Rust, random inputs, mod p and n | 256 cases, 0 mismatches |
+| Board: differential ECDSA — random `d`/`k`/`z`, Rust vs asm pubkey and signature byte-identical, both verify | 3 cases, 0 failures |
+| Board: tampered signatures (flip r low bit, s low bit, r high bit) | 9 checks, 0 false accepts |
 
-(The host build of AsmBackend falls back to Rust; the RV32 asm is only exercised on hardware,
-which is why the on-chip self-test is the authoritative asm correctness result.)
+The host build of `AsmBackend` falls back to the Rust implementation, so the on-chip
+self-test is the authoritative asm result.
 
-## Benchmark (CH582, Fsys = 80 MHz, SysTick counter, 80 MHz PLL)
+## Benchmark (CH582, QingKe V4A, 80 MHz)
 
-**No debug output exists in the timing path.** The firmware links no `defmt`/RTT at all
-(no log calls, no `-Tdefmt.x`), nothing is printed before, during or after the benchmark,
-and no debugger is attached while it runs. Cycle counts come from the core SysTick counter
-(HCLK, 80 MHz) around the loops, divided by iteration count; results are only stored to
-the `RESULTS` array in RAM. The board is probed once (`probe-rs read`), after the firmware
-has already finished and is spinning.
-
-Measured on the NIST vector (singleton scalar mult; 1000 field muls, 3 signs, 2 verifies
-per number; final run, status 0x7f):
+No debug output in the timing path: the firmware links no `defmt`/RTT, prints nothing,
+and no debugger is attached while it runs. Cycle counts come from the core SysTick
+counter around the measured loops; results are stored to a RAM array and read once
+with `probe-rs read` after the firmware has finished.
 
 | operation | Rust (cycles) | Rust (time) | Asm in RAM (cycles) | Asm (time) | speed-up |
 |---|---:|---:|---:|---:|---:|
@@ -77,48 +83,98 @@ per number; final run, status 0x7f):
 | ECDSA sign | 43,444,367 | 543.1 ms | 17,169,693 | 214.6 ms | 2.53× |
 | ECDSA verify | 55,304,193 | 691.3 ms | 21,364,539 | 267.1 ms | 2.59× |
 
-Tuning notes (same board):
+Setup: NIST vector, singleton scalar multiplication (naive double-and-add + Fermat
+inversion), 1000 field muls / 3 signs / 2 verifies per number.
 
-* The QingKe V4A has **no I-cache** and flash is slow relative to the core. Executing the
-  ~1.6k-instruction unrolled asm straight from flash gives 13,204 cycles per `mont_mul`
-  (worse than Rust's 8,785). Moving the routine into `.highcode` (RAM) drops it to 2,457.
-* For the same reason, flash-resident code scales badly with clock: running the same
-  flash-resident benchmark at 48 / 60 / 80 MHz gave nearly identical **wall time**
-  (mont_mul ≈ 110 µs at all three; Fsys 80 → 8,785 cycles, 60 → 6,590, 48 → 5,287).
-  Raising the clock mostly buys flash wait states for flash-resident code; RAM-resident
-  code does benefit from the higher clock.
-* Unconditional double-and-add + Fermat inversion is used for clarity; a windowed scalar
-  mult or wNAF would cut sign/verify by a further ~25–35% on top of the numbers above.
+Key observations (same board):
 
-## Reproducing
+- The QingKe V4A has **no I-cache**. Executing the unrolled assembly straight from flash
+  takes 13,204 cycles per `mont_mul` — slower than the Rust version. Placing the routine
+  in `.highcode` so that `qingke-rt` copies it into RAM at boot drops it to 2,457 cycles.
+- Flash-resident code barely benefits from higher clocks: at 48 / 60 / 80 MHz the same
+  flash-resident benchmark takes ~110 µs per `mont_mul` (cycles scale with clock: 5,287 /
+  6,590 / 8,785). RAM-resident code does scale with clock.
+- Scalar multiplication uses unconditional double-and-add with Fermat inversion for
+  clarity; a windowed scalar multiply / wNAF would cut sign and verify by a further
+  ~25–35%.
+
+See [`docs/DESIGN.md`](docs/DESIGN.md) for the implementation details and results layout.
+
+## Repository layout
+
+```
+p256-rv32/              no_std library crate (publishable)
+  src/mont.rs           8-limb Montgomery CIOS + contexts for p and n
+  src/field.rs          GF(p) elements
+  src/scalar.rs         scalars mod n
+  src/ec.rs             Jacobian curve arithmetic, ECDSA, ECDH
+  src/asm.rs            AsmBackend wrapper
+  src/mont_mul.S        fully unrolled RV32IMAC Montgomery multiply (.highcode)
+  tests/p256_test.rs    NIST vector + RustCrypto cross-check (host)
+firmware/               CH582 benchmark firmware (ch5xx-hal)
+docs/DESIGN.md          implementation notes
+ch582.yaml              minimal probe-rs target description for CH582
+```
+
+## Building and running the board benchmark
+
+Prerequisites: `wlink` (flashing) and `probe-rs` (reading RAM). The firmware's
+`ch5xx-hal` path dependency expects `ch5xx-hal` and `ch5xx-data` checkouts next to this
+repository; upstream `ch5xx-hal`'s `build.rs` resolves `../ch5xx-data` relative to itself.
 
 ```bash
-# Host tests (NIST vector + RustCrypto cross-check)
+# Host tests
 cargo test -p p256-rv32 --release
 
-# Build firmware (riscv32imac-unknown-none-elf, build-std=core)
+# Firmware (riscv32imac-unknown-none-elf)
 (cd firmware && cargo build --release)
 ELF=target/riscv32imac-unknown-none-elf/release/p256-bench-fw
 
-# Flash with WCH-Link (wlink CLI)
+# Flash
 wlink -d 1a86:8010:<serial> flash --chip CH582 --erase $ELF
 
-# Wait ~22 s for the benchmark to finish, then read the RESULTS array from RAM
+# Wait ~45 s for the self-test + benchmark to complete, then read RESULTS from RAM
 ADDR=$(llvm-nm $ELF | awk '/ B RESULTS$/{print "0x"$1}')
 probe-rs read --chip-description-path ./ch582.yaml --chip CH582 \
     --probe 1a86:8010:<serial> b32 $ADDR 18
 # 20001460: 50323536 0000007f 04c4b400 00002251 00000999 00002251 00000999 0296e88f
 # 20001480: 0105fd1d 034be001 0145ff3b deadbeef 00000100 00000000 00000003 00000000
 # 200014a0: 00000009 00000000
-# word 0 magic | 1 status | 2 Fsys | 3/4 mont p rust/asm | 5/6 mont n rust/asm |
-# 7/8 sign rust/asm | 9/10 verify rust/asm | 11 done | 12/13 mont cases/bad |
-# 14/15 diff ECDSA cases/bad | 16/17 tamper checks/bad
 ```
 
-### Why results go through RAM instead of RTT
+`RESULTS` word map:
 
-Reading defmt/RTT live via `probe-rs attach` on WCH-Link requires halting the core for
-memory reads; doing that during the heavy compute run was observed to randomly corrupt a
-core register (hard faults with garbage pointers). Writing the results to a static array
-and reading them once after the benchmark finishes is clean, and also avoids the debugger
-perturbing the cycle counts.
+| index | meaning |
+|---|---|
+| 0 | magic `0x50323536` |
+| 1 | status bits: 1 mont ok · 2 sign rust · 4 sign asm · 8 verify rust · 16 verify asm · 32 pubkey rust · 64 pubkey asm |
+| 2 | Fsys (Hz) |
+| 3 / 4 | `mont_mul` mod p, Rust / asm (cycles) |
+| 5 / 6 | `mont_mul` mod n, Rust / asm |
+| 7 / 8 | ECDSA sign, Rust / asm (cycles) |
+| 9 / 10 | ECDSA verify, Rust / asm (cycles) |
+| 11 | `0xdeadbeef` — benchmark completed |
+| 12 / 13 | `mont_mul` random cases / mismatches |
+| 14 / 15 | differential ECDSA cases / failures |
+| 16 / 17 | tampered signature checks / false accepts |
+
+> Note: `probe-rs attach` for live RTT reading halts the core on WCH-Link, which was
+> observed to perturb the running core and inflate timings; and `wlink dump` on CH582
+> returns flash-mirror data rather than RAM. Reading RAM once with `probe-rs read` after
+> the run avoids both.
+
+## Limitations
+
+- `sign` takes the nonce `k` from the caller; no built-in TRNG or RFC 6979. Key generation
+  also requires caller-provided randomness.
+- Assembly backend is validated on CH582 (QingKe V4A); CH592/CH583 use the same core family
+  but have not been run on hardware.
+- Scalar multiplication and field inversion are straightforward (not wNAF / not
+  batch-inverted); see benchmark notes for expected gains.
+- Not constant-time: scalar multiplication branches on scalar bits and modular reduction
+  branches on carries; there is no blinding or fault-attack hardening. Treat it as a
+  correctness/performance baseline, not a side-channel-hardened crypto library.
+
+## License
+
+MIT — see [LICENSE-MIT](LICENSE-MIT).

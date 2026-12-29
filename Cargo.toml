@@ -1,3 +1,10 @@
 [workspace]
 members = ["p256-rv32", "firmware"]
 resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Andelf <andelf@gmail.com>"]
+repository = "https://github.com/andelf/p256-rv32"
+license = "MIT"

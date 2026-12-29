@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p p256-rv32 --release
+
+  firmware-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: riscv32imac-unknown-none-elf
+      # ch5xx-hal's build.rs expects a sibling ch5xx-data checkout.
+      - run: |
+          cd ..
+          git clone --depth 1 https://github.com/ch32-rs/ch5xx-hal.git
+          git clone --depth 1 https://github.com/ch32-rs/ch5xx-data.git
+          cd ch5xx-hal && git checkout 10b3b5903f71ceaf0d3aee3a8f5d28aaa5679eeb
+      - run: cargo build --release --manifest-path firmware/Cargo.toml
