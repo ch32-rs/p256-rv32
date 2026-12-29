@@ -1,0 +1,3 @@
+[workspace]
+members = ["p256-rv32", "firmware"]
+resolver = "2"

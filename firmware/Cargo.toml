@@ -1,0 +1,11 @@
+[package]
+name = "p256-bench-fw"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+p256-rv32 = { path = "../p256-rv32" }
+ch5xx-hal = { path = "/home/mono/Repos/ch5xx-hal", features = ["ch582", "rt", "memory-x"] }
+panic-halt = "1.0"
+qingke = "0.8.4"
+qingke-rt = "0.8.4"

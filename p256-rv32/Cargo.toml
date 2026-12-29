@@ -1,0 +1,12 @@
+[package]
+name = "p256-rv32"
+version = "0.1.0"
+edition = "2021"
+description = "NIST P-256 ECDSA/ECDH for RV32IMAC, pure Rust and RV32 inline-asm backends"
+license = "MIT"
+
+[dependencies]
+
+[dev-dependencies]
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic"] }
+hex-literal = "0.4"
