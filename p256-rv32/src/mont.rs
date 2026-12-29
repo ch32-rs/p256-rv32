@@ -280,12 +280,57 @@ pub fn to_be_bytes(a: &Limbs) -> [u8; 32] {
     out
 }
 
-/// Reduce a 256-bit value that is known to be < 2m by subtracting m once.
-#[inline]
-pub fn reduce_once(a: &Limbs, m: &Limbs) -> Limbs {
-    if ge(a, m) {
-        sub_mod(a, m, m)
-    } else {
-        *a
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const P_MINUS_1: Limbs = [
+        0xffff_fffe, 0xffff_ffff, 0xffff_ffff, 0x0000_0000,
+        0x0000_0000, 0x0000_0000, 0x0000_0001, 0xffff_ffff,
+    ];
+    const P_MINUS_2: Limbs = [
+        0xffff_fffd, 0xffff_ffff, 0xffff_ffff, 0x0000_0000,
+        0x0000_0000, 0x0000_0000, 0x0000_0001, 0xffff_ffff,
+    ];
+    const TWO_255: Limbs = [0, 0, 0, 0, 0, 0, 0, 0x8000_0000];
+
+    #[test]
+    fn mod_add_sub_boundaries() {
+        let one = [1u32, 0, 0, 0, 0, 0, 0, 0];
+        let zero = [0u32; 8];
+        assert_eq!(add_mod(&P_MINUS_1, &one, &P_CTX.m), zero);
+        assert_eq!(
+            add_mod(&P_MINUS_1, &P_MINUS_1, &P_CTX.m),
+            P_MINUS_2
+        );
+        assert_eq!(sub_mod(&zero, &one, &P_CTX.m), P_MINUS_1);
+    }
+
+    #[test]
+    fn mont_mul_boundary_vectors() {
+        // Expected values computed with Python: (a*b*R^-1) mod p, R = 2^256.
+        let exp_pp = [
+            0x0000_0000, 0x0000_0003, 0xffff_fffe, 0x0000_0001,
+            0x0000_0002, 0xffff_fffd, 0x0000_0003, 0xffff_fffe,
+        ];
+        let exp_p1p2 = [
+            0x0000_0001, 0x0000_0006, 0xffff_fffc, 0x0000_0002,
+            0x0000_0004, 0xffff_fffa, 0x0000_0006, 0xffff_fffd,
+        ];
+        let exp_half = [0, 0, 0, 0, 0, 0, 0, 0x4000_0000];
+
+        assert_eq!(
+            mont_mul_rust(&P_MINUS_1, &P_MINUS_1, &P_CTX.m, P_CTX.n0),
+            exp_pp
+        );
+        assert_eq!(
+            mont_mul_rust(&P_MINUS_1, &P_MINUS_2, &P_CTX.m, P_CTX.n0),
+            exp_p1p2
+        );
+        // 2^255 * 2^255 * R^-1 = 2^254 mod p
+        assert_eq!(
+            mont_mul_rust(&TWO_255, &TWO_255, &P_CTX.m, P_CTX.n0),
+            exp_half
+        );
     }
 }

@@ -17,12 +17,14 @@
 
 - Jacobian coordinates with `a = -3`:
   - doubling: `dbl-2001-b` (`delta`, `gamma`, `beta`, `alpha = 3(X−Z²)(X+Z²)`, …)
-  - mixed addition (Jacobian + affine): `dbl-2007-bl`
+  - mixed addition (Jacobian + affine): `madd-2007-bl`
 - Scalar multiplication: MSB-first double-and-add with mixed additions. The branch on
   each scalar bit is data-dependent (not constant-time). `verify` uses Shamir's trick
   over `u1·G + u2·Q`.
-- `verify` checks `r, s ∈ [1, n-1]` and that the public key satisfies
-  `y² = x³ − 3x + b` before doing any arithmetic.
+- Input validation: `sign`/`public_key` require scalars in `[1, n-1]`; `verify` checks
+  `r, s ∈ [1, n-1]`; `verify` and `ecdh` require canonical coordinates (`< p`) and an
+  on-curve public key (`y² = x³ − 3x + b`). `ecdh` validates the peer key before the
+  scalar multiplication (invalid-curve attack protection).
 
 ## Backends
 

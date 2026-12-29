@@ -20,7 +20,7 @@ const P_MINUS_2: Limbs = [
 
 /// A field element, always kept in Montgomery form (a*R mod p, R = 2^256).
 pub struct Fe<B: Backend> {
-    pub v: Limbs,
+    pub(crate) v: Limbs,
     _b: PhantomData<B>,
 }
 
@@ -31,7 +31,7 @@ impl<B: Backend> Copy for Fe<B> {}
 
 impl<B: Backend> Fe<B> {
     #[inline]
-    pub const fn from_limbs(v: Limbs) -> Self {
+    pub(crate) const fn from_limbs(v: Limbs) -> Self {
         Self {
             v,
             _b: PhantomData,

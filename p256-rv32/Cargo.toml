@@ -7,12 +7,13 @@ repository.workspace = true
 license.workspace = true
 description = "NIST P-256 (secp256r1) ECDSA and ECDH for RV32IMAC microcontrollers, with pure-Rust and assembly backends"
 readme = "README.md"
+rust-version = "1.65"
 keywords = ["p256", "ecdsa", "ecdh", "riscv", "embedded"]
 categories = ["cryptography", "embedded", "no-std"]
-include = ["src/**", "tests/**", "README.md"]
+include = ["src/**", "tests/**", "README.md", "LICENSE-MIT"]
 
 [dependencies]
 
 [dev-dependencies]
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic", "ecdh"] }
 hex-literal = "0.4"

@@ -25,7 +25,7 @@ fn check_vector<B: p256_rv32::Backend>() {
     assert_eq!(qx, QX);
     assert_eq!(qy, QY);
 
-    let sig = sign::<B>(&Z, &D, &K);
+    let sig = sign::<B>(&Z, &D, &K).unwrap();
     assert_eq!(sig.r, R, "r mismatch");
     assert_eq!(sig.s, S, "s mismatch");
 
@@ -90,7 +90,7 @@ fn cross_check_with_rustcrypto() {
         assert_eq!((qx, qy), (ref_qx, ref_qy));
 
         // our signature verifies under RustCrypto
-        let sig = sign::<RustBackend>(&z, &d, &k);
+        let sig = sign::<RustBackend>(&z, &d, &k).unwrap();
         let ref_pub = VerifyingKey::from_sec1_bytes(&sec1(&ref_qx, &ref_qy)).unwrap();
         let mut sig_bytes = [0u8; 64];
         sig_bytes[..32].copy_from_slice(&sig.r);
@@ -110,10 +110,59 @@ fn cross_check_with_rustcrypto() {
         let sig = Signature { r: rs, s: ss };
         assert!(verify::<RustBackend>(&z, &sig, &ref_qx, &ref_qy));
 
-        // ECDH symmetry: d*(k*G) == k*(d*G)
+        // ECDH: symmetry and parity with RustCrypto's diffie_hellman
         let (kqx, kqy) = public_key::<RustBackend>(&k).unwrap();
         let c1 = ecdh::<RustBackend>(&d, &kqx, &kqy).unwrap();
         let c2 = ecdh::<RustBackend>(&k, &qx, &qy).unwrap();
         assert_eq!(c1, c2);
+
+        let sk = p256::SecretKey::from_slice(&d).unwrap();
+        let pk = p256::PublicKey::from_sec1_bytes(&sec1(&kqx, &kqy)).unwrap();
+        let shared = p256::ecdh::diffie_hellman(sk.to_nonzero_scalar(), pk.as_affine());
+        assert_eq!(c1, shared.raw_secret_bytes()[..]);
     }
+}
+
+#[test]
+fn rejects_invalid_inputs() {
+    // sign: invalid d / k
+    let zero = [0u8; 32];
+    const P: [u8; 32] = hex!("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff");
+    const N: [u8; 32] = hex!("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
+    assert!(sign::<RustBackend>(&Z, &zero, &K).is_none());
+    assert!(sign::<RustBackend>(&Z, &D, &zero).is_none());
+    assert!(sign::<RustBackend>(&Z, &D, &N).is_none()); // k = n
+    assert!(sign::<RustBackend>(&Z, &N, &K).is_none()); // d = n
+    assert!(public_key::<RustBackend>(&zero).is_none());
+    assert!(public_key::<RustBackend>(&N).is_none());
+
+    // ecdh: invalid d / peer key
+    assert!(ecdh::<RustBackend>(&zero, &QX, &QY).is_none());
+    assert!(ecdh::<RustBackend>(&N, &QX, &QY).is_none());
+    assert!(ecdh::<RustBackend>(&D, &zero, &zero).is_none()); // (0, 0) not on curve
+    let mut bad_qx = QX;
+    bad_qx[31] ^= 1;
+    assert!(ecdh::<RustBackend>(&D, &bad_qx, &QY).is_none()); // off curve
+
+    // non-canonical coordinate: x = p is >= p and still a valid 32-byte value
+    assert!(verify::<RustBackend>(&Z, &Signature { r: R, s: S }, &P, &QY) == false);
+    assert!(ecdh::<RustBackend>(&D, &P, &QY).is_none());
+
+    // verify: r/s out of range and tampered signature
+    let sig = Signature { r: R, s: S };
+    assert!(verify::<RustBackend>(&Z, &sig, &QX, &QY));
+    assert!(!verify::<RustBackend>(&Z, &Signature { r: zero, s: S }, &QX, &QY));
+    assert!(!verify::<RustBackend>(&Z, &Signature { r: R, s: zero }, &QX, &QY));
+    assert!(!verify::<RustBackend>(
+        &Z,
+        &Signature { r: N, s: S },
+        &QX,
+        &QY
+    ));
+    assert!(!verify::<RustBackend>(
+        &Z,
+        &sig,
+        &zero,
+        &zero
+    ));
 }

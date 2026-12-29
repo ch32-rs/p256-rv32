@@ -1,7 +1,7 @@
 //! NIST P-256 curve arithmetic and ECDSA/ECDH on top of 8-limb Montgomery math.
 
 use crate::field::Fe;
-use crate::mont::{from_be_bytes, to_be_bytes, Backend, Limbs};
+use crate::mont::{from_be_bytes, ge, to_be_bytes, Backend, Limbs, N_CTX, P_CTX};
 use crate::scalar::{reduce_p_to_n, Sc};
 
 /// Generator G (Montgomery form).
@@ -138,7 +138,7 @@ pub fn double<B: Backend>(p: &Jac<B>) -> Jac<B> {
     }
 }
 
-/// Mixed addition: Jacobian + affine (dbl-2007-bl style).
+/// Mixed addition: Jacobian + affine (madd-2007-bl).
 pub fn add_mixed<B: Backend>(p: &Jac<B>, q: &Affine<B>) -> Jac<B> {
     if p.is_infinity() {
         return Jac::from_affine(q);
@@ -211,48 +211,87 @@ pub fn double_scalar_mul<B: Backend>(u1: &Limbs, u2: &Limbs, q: &Affine<B>) -> J
     acc
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Signature {
     pub r: [u8; 32],
     pub s: [u8; 32],
 }
 
-/// Derive the public key from a private scalar.
-pub fn public_key<B: Backend>(d: &[u8; 32]) -> Option<([u8; 32], [u8; 32])> {
-    let d_limbs = from_be_bytes(d);
-    if d_limbs.iter().all(|&x| x == 0) {
+/// Parse a 32-byte big-endian scalar, rejecting 0 and values >= n.
+fn parse_scalar(bytes: &[u8; 32]) -> Option<Limbs> {
+    let x = from_be_bytes(bytes);
+    if x.iter().all(|&l| l == 0) || ge(&x, &N_CTX.m) {
+        None
+    } else {
+        Some(x)
+    }
+}
+
+/// Parse a 32-byte big-endian coordinate, rejecting non-canonical values >= p.
+fn parse_coord<B: Backend>(bytes: &[u8; 32]) -> Option<Fe<B>> {
+    let x = from_be_bytes(bytes);
+    if ge(&x, &P_CTX.m) {
         return None;
     }
+    Some(Fe::<B>::from_plain(&x))
+}
+
+/// Parse and validate an affine public key: canonical coordinates, on curve, not infinity.
+fn parse_point<B: Backend>(qx: &[u8; 32], qy: &[u8; 32]) -> Option<Affine<B>> {
+    let p = Affine {
+        x: parse_coord(qx)?,
+        y: parse_coord(qy)?,
+    };
+    if p.is_on_curve() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+/// Derive the public key from a private scalar (must be in [1, n-1]).
+pub fn public_key<B: Backend>(d: &[u8; 32]) -> Option<([u8; 32], [u8; 32])> {
+    let d_limbs = parse_scalar(d)?;
     let g = Affine::<B>::generator();
     let r = scalar_mul::<B>(&d_limbs, &g).to_affine()?;
     Some((to_be_bytes(&r.x.to_plain()), to_be_bytes(&r.y.to_plain())))
 }
 
-/// ECDSA sign with a caller-supplied nonce k (must be 1..n, and unique per key).
-pub fn sign<B: Backend>(z: &[u8; 32], d: &[u8; 32], k: &[u8; 32]) -> Signature {
-    let k_limbs = from_be_bytes(k);
+/// ECDSA sign with a caller-supplied nonce k (must be in [1, n-1] and unique
+/// per key). Returns `None` for an invalid private key or nonce, or in the
+/// negligible case r == 0 or s == 0 (retry with a fresh nonce).
+pub fn sign<B: Backend>(z: &[u8; 32], d: &[u8; 32], k: &[u8; 32]) -> Option<Signature> {
+    let k_limbs = parse_scalar(k)?;
+    let d_limbs = parse_scalar(d)?;
+
     let g = Affine::<B>::generator();
-    let r_point = scalar_mul::<B>(&k_limbs, &g)
-        .to_affine()
-        .expect("k must be non-zero");
+    let r_point = scalar_mul::<B>(&k_limbs, &g).to_affine()?;
     let x_plain = r_point.x.to_plain();
     let r_limbs = reduce_p_to_n(&x_plain);
+    if r_limbs.iter().all(|&l| l == 0) {
+        return None;
+    }
 
     let z_sc = Sc::<B>::from_be_bytes(z);
-    let d_sc = Sc::<B>::from_be_bytes(d);
-    let k_sc = Sc::<B>::from_be_bytes(k);
+    let d_sc = Sc::<B>::from_plain(&d_limbs);
+    let k_sc = Sc::<B>::from_plain(&k_limbs);
     let r_sc = Sc::<B>::from_plain(&r_limbs);
 
     let kinv = k_sc.inv();
     let s_sc = kinv.mul(&z_sc.add(&r_sc.mul(&d_sc)));
-
-    Signature {
-        r: to_be_bytes(&r_limbs),
-        s: s_sc.to_be_bytes(),
+    let s_plain = s_sc.to_plain();
+    if s_plain.iter().all(|&l| l == 0) {
+        return None;
     }
+
+    Some(Signature {
+        r: to_be_bytes(&r_limbs),
+        s: to_be_bytes(&s_plain),
+    })
 }
 
-/// ECDSA verify. `qx`/`qy` are the raw affine public-key coordinates.
+/// ECDSA verify. `qx`/`qy` are the raw affine public-key coordinates; they must
+/// be canonical (< p) and on the curve.
 pub fn verify<B: Backend>(z: &[u8; 32], sig: &Signature, qx: &[u8; 32], qy: &[u8; 32]) -> bool {
     let r_limbs = from_be_bytes(&sig.r);
     let s_limbs = from_be_bytes(&sig.s);
@@ -260,19 +299,13 @@ pub fn verify<B: Backend>(z: &[u8; 32], sig: &Signature, qx: &[u8; 32], qy: &[u8
     if r_limbs.iter().all(|&x| x == 0) || s_limbs.iter().all(|&x| x == 0) {
         return false;
     }
-    if crate::mont::ge(&r_limbs, &crate::mont::N_CTX.m)
-        || crate::mont::ge(&s_limbs, &crate::mont::N_CTX.m)
-    {
+    if ge(&r_limbs, &N_CTX.m) || ge(&s_limbs, &N_CTX.m) {
         return false;
     }
 
-    let q = Affine {
-        x: Fe::<B>::from_be_bytes(qx),
-        y: Fe::<B>::from_be_bytes(qy),
-    };
-    if !q.is_on_curve() {
+    let Some(q) = parse_point::<B>(qx, qy) else {
         return false;
-    }
+    };
 
     let z_sc = Sc::<B>::from_be_bytes(z);
     let r_sc = Sc::<B>::from_be_bytes(&sig.r);
@@ -290,17 +323,16 @@ pub fn verify<B: Backend>(z: &[u8; 32], sig: &Signature, qx: &[u8; 32], qy: &[u8
     v == r_limbs
 }
 
-/// ECDH: return the x coordinate of d * P.
+/// ECDH: return the x coordinate of d * P. Rejects a private scalar outside
+/// [1, n-1] and a peer public key that is non-canonical/invalid/not on the curve
+/// (invalid-curve attack protection).
 pub fn ecdh<B: Backend>(
     d: &[u8; 32],
     px: &[u8; 32],
     py: &[u8; 32],
 ) -> Option<[u8; 32]> {
-    let d_limbs = from_be_bytes(d);
-    let p = Affine {
-        x: Fe::<B>::from_be_bytes(px),
-        y: Fe::<B>::from_be_bytes(py),
-    };
+    let d_limbs = parse_scalar(d)?;
+    let p = parse_point::<B>(px, py)?;
     let out = scalar_mul::<B>(&d_limbs, &p).to_affine()?;
     Some(to_be_bytes(&out.x.to_plain()))
 }

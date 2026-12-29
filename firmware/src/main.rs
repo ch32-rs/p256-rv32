@@ -1,9 +1,9 @@
 //! P-256 benchmark on CH582 (QingKe V4A, RV32IMAC): pure-Rust vs asm backend.
 //!
 //! Results are written to the `RESULTS` array in RAM and the firmware then
-//! spins; read them with `wlink dump <RESULTS addr> 256 -o res.bin` after the
-//! run. (Live RTT attach halts the core on WCH-Link and distorts timings /
-//! perturbs the core, so this build writes no defmt output.)
+//! spins; read them with `probe-rs read` after the run (wlink dump reads the
+//! flash mirror, not RAM). No defmt/RTT is linked: live RTT attach halts the
+//! core on WCH-Link, perturbs the run and distorts timings.
 
 #![no_std]
 #![no_main]
@@ -46,12 +46,13 @@ const QY: [u8; 32] = [
     0xf2, 0xf1, 0xb2, 0x0c, 0x2d, 0x7e, 0x9f, 0x51, 0x77, 0xa3, 0xc2, 0x94, 0xd4, 0x46, 0x22, 0x99,
 ];
 
-/// Result words, read back with `wlink dump`.
+/// Result words, read back with `probe-rs read`.
 /// 0: magic 0x50323536, 1: status bits (1=mont ok, 2=sign rust, 4=sign asm,
-/// 8=verify rust, 16=verify asm, 32=pubkey rust, 64=pubkey asm), 2: fsys Hz,
-/// 3..11: cycle counts; 12: mont cases, 13: mont mismatches,
+/// 8=verify rust, 16=verify asm, 32=pubkey rust, 64=pubkey asm,
+/// 128=differential ok, 256=tamper ok), 2: fsys Hz,
+/// 3..10: cycle counts; 11: 0xdeadbeef done; 12: mont cases, 13: mont mismatches,
 /// 14: differential ECDSA cases, 15: differential failures,
-/// 16: tampered-signature checks, 17: tamper false-accepts, 11: 0xdeadbeef done.
+/// 16: tampered-signature checks, 17: tamper false-accepts.
 #[unsafe(no_mangle)]
 #[used]
 pub static mut RESULTS: [u32; 32] = [0; 32];
@@ -63,6 +64,8 @@ const ST_VER_R: u32 = 1 << 3;
 const ST_VER_A: u32 = 1 << 4;
 const ST_PK_R: u32 = 1 << 5;
 const ST_PK_A: u32 = 1 << 6;
+const ST_DIFF: u32 = 1 << 7;
+const ST_TAMPER: u32 = 1 << 8;
 
 #[inline]
 fn systick_init() {
@@ -78,8 +81,9 @@ fn systick_init() {
     }
 }
 
+/// Read the SysTick counter (HCLK cycles; QingKe V4A's mcycle reads 0).
 #[inline]
-fn rdcycle() -> u32 {
+fn systick_read() -> u32 {
     ch5xx_hal::pac::SYSTICK.cntl().read().cntl()
 }
 
@@ -93,7 +97,6 @@ fn rand_limbs(state: &mut u32, ctx: &MontCtx) -> [u32; 8] {
     for v in &mut x {
         *v = lcg(state);
     }
-    x[7] &= 0x7fff_ffff;
     if p256_rv32::mont::ge(&x, &ctx.m) {
         x = p256_rv32::mont::sub_mod(&x, &ctx.m, &ctx.m);
     }
@@ -107,13 +110,13 @@ fn lcg_bytes(state: &mut u32, out: &mut [u8; 32]) {
     }
 }
 
-/// Deterministic in-range scalars (0 < x < 2^255 < n) for differential tests.
+/// Deterministic scalars uniformly-ish in [1, n-1] for differential tests.
 fn rand_scalar(state: &mut u32) -> [u8; 32] {
     let mut b = [0u8; 32];
     loop {
         lcg_bytes(state, &mut b);
-        b[0] &= 0x7f;
-        if b.iter().any(|&x| x != 0) {
+        let limbs = p256_rv32::mont::from_be_bytes(&b);
+        if limbs.iter().any(|&x| x != 0) && !p256_rv32::mont::ge(&limbs, &N_CTX.m) {
             return b;
         }
     }
@@ -140,6 +143,24 @@ fn selftest() -> u32 {
             }
         }
     }
+    // Boundary vectors (full 256-bit values incl. m-1, m-2, 2^255), all pairs.
+    for ctx in [&P_CTX, &N_CTX] {
+        let zero = [0u32; 8];
+        let one = [1u32, 0, 0, 0, 0, 0, 0, 0];
+        let two = [2u32, 0, 0, 0, 0, 0, 0, 0];
+        let m1 = p256_rv32::mont::sub_mod(&zero, &one, &ctx.m);
+        let m2 = p256_rv32::mont::sub_mod(&zero, &two, &ctx.m);
+        let half = [0u32, 0, 0, 0, 0, 0, 0, 0x8000_0000];
+        let edge = [zero, one, two, half, m2, m1];
+        for a in &edge {
+            for b in &edge {
+                cases += 1;
+                if mont_mul_rust(a, b, &ctx.m, ctx.n0) != mont_mul_asm(a, b, &ctx.m, ctx.n0) {
+                    bad += 1;
+                }
+            }
+        }
+    }
     put(12, cases);
     put(13, bad);
     if bad == 0 {
@@ -157,13 +178,15 @@ fn selftest() -> u32 {
             status |= ST_PK_A;
         }
     }
-    let sr = sign::<RustBackend>(&Z, &D, &K);
-    if sr.r == R && sr.s == S {
-        status |= ST_SIGN_R;
+    if let Some(sr) = sign::<RustBackend>(&Z, &D, &K) {
+        if sr.r == R && sr.s == S {
+            status |= ST_SIGN_R;
+        }
     }
-    let sa = sign::<AsmBackend>(&Z, &D, &K);
-    if sa.r == R && sa.s == S {
-        status |= ST_SIGN_A;
+    if let Some(sa) = sign::<AsmBackend>(&Z, &D, &K) {
+        if sa.r == R && sa.s == S {
+            status |= ST_SIGN_A;
+        }
     }
     let sig = Signature { r: R, s: S };
     if verify::<RustBackend>(&Z, &sig, &QX, &QY) {
@@ -202,6 +225,13 @@ fn selftest() -> u32 {
         };
         let s_r = sign::<RustBackend>(&z, &d, &k);
         let s_a = sign::<AsmBackend>(&z, &d, &k);
+        let (s_r, s_a) = match (s_r, s_a) {
+            (Some(r), Some(a)) => (r, a),
+            _ => {
+                diff_bad += 1;
+                continue;
+            }
+        };
         if s_r.r != s_a.r || s_r.s != s_a.s || (qx, qy) != (aqx, aqy) {
             diff_bad += 1;
         }
@@ -227,15 +257,18 @@ fn selftest() -> u32 {
     put(15, diff_bad);
     put(16, tamper_checks);
     put(17, tamper_bad);
+    if diff_bad == 0 && n_diff > 0 {
+        status |= ST_DIFF;
+    }
+    if tamper_bad == 0 && tamper_checks > 0 {
+        status |= ST_TAMPER;
+    }
 
     status
 }
 
 fn sink(v: u32) {
-    unsafe {
-        let r = &raw mut RESULTS;
-        (*r)[31] ^= v;
-    }
+    black_box(v);
 }
 
 fn bench_mont_rust(ctx: &MontCtx, n: u32) -> u32 {
@@ -243,12 +276,12 @@ fn bench_mont_rust(ctx: &MontCtx, n: u32) -> u32 {
     let a = rand_limbs(&mut st, ctx);
     let b = rand_limbs(&mut st, ctx);
     let mut acc = a;
-    let t0 = rdcycle();
+    let t0 = systick_read();
     for _ in 0..n {
         acc = mont_mul_rust(&acc, &b, &ctx.m, ctx.n0);
         black_box(acc[0]);
     }
-    let dt = rdcycle().wrapping_sub(t0);
+    let dt = systick_read().wrapping_sub(t0);
     sink(acc[0]);
     dt / n
 }
@@ -258,65 +291,65 @@ fn bench_mont_asm(ctx: &MontCtx, n: u32) -> u32 {
     let a = rand_limbs(&mut st, ctx);
     let b = rand_limbs(&mut st, ctx);
     let mut acc = a;
-    let t0 = rdcycle();
+    let t0 = systick_read();
     for _ in 0..n {
         acc = mont_mul_asm(&acc, &b, &ctx.m, ctx.n0);
         black_box(acc[0]);
     }
-    let dt = rdcycle().wrapping_sub(t0);
+    let dt = systick_read().wrapping_sub(t0);
     sink(acc[0]);
     dt / n
 }
 
 fn bench_sign_rust(n: u32) -> u32 {
     let mut last = Signature { r: [0; 32], s: [0; 32] };
-    let t0 = rdcycle();
+    let t0 = systick_read();
     for _ in 0..n {
-        last = sign::<RustBackend>(&Z, &D, &K);
+        last = sign::<RustBackend>(&Z, &D, &K).unwrap();
         black_box(last.r[0]);
     }
     sink(last.r[0] as u32);
-    rdcycle().wrapping_sub(t0) / n
+    systick_read().wrapping_sub(t0) / n
 }
 
 fn bench_sign_asm(n: u32) -> u32 {
     let mut last = Signature { r: [0; 32], s: [0; 32] };
-    let t0 = rdcycle();
+    let t0 = systick_read();
     for _ in 0..n {
-        last = sign::<AsmBackend>(&Z, &D, &K);
+        last = sign::<AsmBackend>(&Z, &D, &K).unwrap();
         black_box(last.r[0]);
     }
     sink(last.r[0] as u32);
-    rdcycle().wrapping_sub(t0) / n
+    systick_read().wrapping_sub(t0) / n
 }
 
 fn bench_verify_rust(n: u32) -> u32 {
     let sig = Signature { r: R, s: S };
     let mut ok = true;
-    let t0 = rdcycle();
+    let t0 = systick_read();
     for _ in 0..n {
         ok &= verify::<RustBackend>(&Z, &sig, &QX, &QY);
         black_box(ok);
     }
     sink(ok as u32);
-    rdcycle().wrapping_sub(t0) / n
+    systick_read().wrapping_sub(t0) / n
 }
 
 fn bench_verify_asm(n: u32) -> u32 {
     let sig = Signature { r: R, s: S };
     let mut ok = true;
-    let t0 = rdcycle();
+    let t0 = systick_read();
     for _ in 0..n {
         ok &= verify::<AsmBackend>(&Z, &sig, &QX, &QY);
         black_box(ok);
     }
     sink(ok as u32);
-    rdcycle().wrapping_sub(t0) / n
+    systick_read().wrapping_sub(t0) / n
 }
 
 #[entry]
 fn main() -> ! {
-    // Mask interrupts and disable the hardware stack; the benchmark is polling-only.
+    // Mask interrupts (clear mstatus.MIE); the benchmark is polling-only.
     unsafe {
         asm!("csrci mstatus, 8");
     }

@@ -6,6 +6,7 @@ authors.workspace = true
 repository.workspace = true
 license.workspace = true
 description = "CH582 (QingKe V4A) on-board benchmark for p256-rv32"
+rust-version = "1.82"
 publish = false
 
 [dependencies]

@@ -12,7 +12,7 @@ performance baseline, not a side-channel-hardened implementation (see Limitation
 | | |
 |---|---|
 | Curve | NIST P-256 (secp256r1) |
-| Operations | keygen (public key), ECDSA sign, ECDSA verify, ECDH |
+| Operations | keygen (public key), ECDSA sign, ECDSA verify, ECDH (with peer-key validation) |
 | Targets | RV32IMAC (`riscv32imac-unknown-none-elf`), verified on CH582 (QingKe V4A) |
 | Backends | `RustBackend` (portable 8×32-bit limb Montgomery) / `AsmBackend` (RV32IMAC assembly) |
 | API | `public_key`, `sign`, `verify`, `ecdh` — fixed-size `[u8; 32]` inputs/outputs |
@@ -36,7 +36,8 @@ use p256_rv32::{public_key, sign, verify, ecdh, RustBackend, AsmBackend};
 let (qx, qy) = public_key::<RustBackend>(&d).unwrap();
 
 // ECDSA sign: z = hash, d = private key, k = caller-supplied nonce (1..n)
-let sig = sign::<AsmBackend>(&z, &d, &k);
+// Returns None for invalid d/k, or if r == 0 / s == 0 (retry with a new k).
+let sig = sign::<AsmBackend>(&z, &d, &k).unwrap();
 assert!(verify::<AsmBackend>(&z, &sig, &qx, &qy));
 
 // ECDH: x coordinate of d * Q
@@ -51,20 +52,27 @@ The nonce must be secret, unique per key, and uniformly random in `1..n-1`
 `RustBackend` is portable and works on any 32-bit target; `AsmBackend` has a real RV32
 implementation and falls back to the Rust one on other architectures.
 
+Validation: `sign` and `public_key` require `1 <= d, k < n` and `sign` returns `None` if
+`r == 0` or `s == 0`; `verify` and `ecdh` reject non-canonical coordinates (`>= p`),
+off-curve points and invalid scalars (`ecdh` validates the peer public key to prevent
+invalid-curve attacks). `Signature` is `Debug + PartialEq + Eq + Default`.
+
 ## Correctness
 
-Verified on host (3 tests) and on the CH582 board (self-test runs before and separately
-from the timing loops):
+Verified on host (6 tests: 2 unit + 4 integration) and on the CH582 board (self-test runs
+before and separately from the timing loops):
 
 | Check | Result |
 |---|---|
 | Host: NIST P-256 vector (`d`, `k`, SHA-256("sample")) `r`/`s` bytes | pass |
-| Host: 8 random keys/messages cross-checked both ways with RustCrypto `p256` (sig, pubkey, ECDH) | pass |
-| Host: tampered signatures rejected | pass |
-| Board: NIST vector — pubkey/sign/verify on **both** Rust and asm backends | all pass (status `0x7f`) |
-| Board: `mont_mul` asm vs Rust, random inputs, mod p and n | 256 cases, 0 mismatches |
-| Board: differential ECDSA — random `d`/`k`/`z`, Rust vs asm pubkey and signature byte-identical, both verify | 3 cases, 0 failures |
+| Host: 8 random keys/messages cross-checked both ways with RustCrypto `p256` (sign, verify, public key, ECDH shared secret compared with `diffie_hellman`) | pass |
+| Host: invalid inputs rejected — `sign` with d/k = 0 or n, `verify` with r/s out of range, non-canonical x = p, off-curve key, `ecdh` invalid scalar / invalid peer key | pass |
+| Host: Montgomery add/sub/mul boundary vectors (0, 1, 2^255, p-2, p-1; expected values checked) and tampered signatures rejected | pass |
+| Board: NIST vector — pubkey/sign/verify on **both** Rust and asm backends | all pass (status bit 1..64) |
+| Board: `mont_mul` asm vs Rust, mod p and n — 256 random **plus 72 boundary** vectors (0, 1, 2, 2^255, m-2, m-1 pairs, full 256-bit range) | 328 cases, 0 mismatches |
+| Board: differential ECDSA — random `d`/`k`/`z` drawn from the full `[1, n-1]` range, Rust vs asm pubkey and signature byte-identical, both verify | 3 cases, 0 failures |
 | Board: tampered signatures (flip r low bit, s low bit, r high bit) | 9 checks, 0 false accepts |
+| Board: overall status word | `0x1ff` (all checks pass) |
 
 The host build of `AsmBackend` falls back to the Rust implementation, so the on-chip
 self-test is the authoritative asm result.
@@ -78,10 +86,10 @@ with `probe-rs read` after the firmware has finished.
 
 | operation | Rust (cycles) | Rust (time) | Asm in RAM (cycles) | Asm (time) | speed-up |
 |---|---:|---:|---:|---:|---:|
-| `mont_mul` mod p | 8,785 | 109.8 µs | 2,457 | 30.7 µs | 3.58× |
-| `mont_mul` mod n | 8,785 | 109.8 µs | 2,457 | 30.7 µs | 3.58× |
-| ECDSA sign | 43,444,367 | 543.1 ms | 17,169,693 | 214.6 ms | 2.53× |
-| ECDSA verify | 55,304,193 | 691.3 ms | 21,364,539 | 267.1 ms | 2.59× |
+| `mont_mul` mod p | 8,782 | 109.8 µs | 2,407 | 30.1 µs | 3.65× |
+| `mont_mul` mod n | 8,782 | 109.8 µs | 2,407 | 30.1 µs | 3.65× |
+| ECDSA sign | 43,656,866 | 545.7 ms | 17,209,208 | 215.1 ms | 2.54× |
+| ECDSA verify | 55,574,886 | 694.7 ms | 21,414,446 | 267.7 ms | 2.60× |
 
 Setup: NIST vector, singleton scalar multiplication (naive double-and-add + Fermat
 inversion), 1000 field muls / 3 signs / 2 verifies per number.
@@ -89,11 +97,11 @@ inversion), 1000 field muls / 3 signs / 2 verifies per number.
 Key observations (same board):
 
 - The QingKe V4A has **no I-cache**. Executing the unrolled assembly straight from flash
-  takes 13,204 cycles per `mont_mul` — slower than the Rust version. Placing the routine
-  in `.highcode` so that `qingke-rt` copies it into RAM at boot drops it to 2,457 cycles.
+  takes ~13,200 cycles per `mont_mul` — slower than the Rust version. Placing the routine
+  in `.highcode` so that `qingke-rt` copies it into RAM at boot drops it to 2,407 cycles.
 - Flash-resident code barely benefits from higher clocks: at 48 / 60 / 80 MHz the same
-  flash-resident benchmark takes ~110 µs per `mont_mul` (cycles scale with clock: 5,287 /
-  6,590 / 8,785). RAM-resident code does scale with clock.
+  flash-resident benchmark takes ~110 µs per `mont_mul` (cycles scale with clock). RAM-resident
+  code does scale with clock.
 - Scalar multiplication uses unconditional double-and-add with Fermat inversion for
   clarity; a windowed scalar multiply / wNAF would cut sign and verify by a further
   ~25–35%.
@@ -137,8 +145,8 @@ wlink -d 1a86:8010:<serial> flash --chip CH582 --erase $ELF
 ADDR=$(llvm-nm $ELF | awk '/ B RESULTS$/{print "0x"$1}')
 probe-rs read --chip-description-path ./ch582.yaml --chip CH582 \
     --probe 1a86:8010:<serial> b32 $ADDR 18
-# 20001460: 50323536 0000007f 04c4b400 00002251 00000999 00002251 00000999 0296e88f
-# 20001480: 0105fd1d 034be001 0145ff3b deadbeef 00000100 00000000 00000003 00000000
+# 20001460: 50323536 000001ff 04c4b400 0000224e 00000967 0000224e 00000967 029a26a2
+# 20001480: 01069778 03500166 0146c22e deadbeef 00000148 00000000 00000003 00000000
 # 200014a0: 00000009 00000000
 ```
 
@@ -147,14 +155,14 @@ probe-rs read --chip-description-path ./ch582.yaml --chip CH582 \
 | index | meaning |
 |---|---|
 | 0 | magic `0x50323536` |
-| 1 | status bits: 1 mont ok · 2 sign rust · 4 sign asm · 8 verify rust · 16 verify asm · 32 pubkey rust · 64 pubkey asm |
+| 1 | status bits: 1 mont ok · 2 sign rust · 4 sign asm · 8 verify rust · 16 verify asm · 32 pubkey rust · 64 pubkey asm · 128 differential ok · 256 tamper ok |
 | 2 | Fsys (Hz) |
 | 3 / 4 | `mont_mul` mod p, Rust / asm (cycles) |
 | 5 / 6 | `mont_mul` mod n, Rust / asm |
 | 7 / 8 | ECDSA sign, Rust / asm (cycles) |
 | 9 / 10 | ECDSA verify, Rust / asm (cycles) |
 | 11 | `0xdeadbeef` — benchmark completed |
-| 12 / 13 | `mont_mul` random cases / mismatches |
+| 12 / 13 | `mont_mul` equivalence cases (random + boundary) / mismatches |
 | 14 / 15 | differential ECDSA cases / failures |
 | 16 / 17 | tampered signature checks / false accepts |
 

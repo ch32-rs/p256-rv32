@@ -10,7 +10,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: riscv32imac-unknown-none-elf
       - run: cargo test -p p256-rv32 --release
+      - run: cargo check --release --target riscv32imac-unknown-none-elf -p p256-rv32
+      - run: cargo doc -p p256-rv32 --no-deps
+      - run: cargo package -p p256-rv32 --list
 
   firmware-build:
     runs-on: ubuntu-latest

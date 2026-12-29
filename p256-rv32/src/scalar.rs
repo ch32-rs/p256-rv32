@@ -3,8 +3,7 @@
 use core::marker::PhantomData;
 
 use crate::mont::{
-    add_mod, from_be_bytes, ge, is_zero, mont_mul, sub_mod, to_be_bytes, Backend, Limbs, MontCtx,
-    N_CTX,
+    add_mod, from_be_bytes, ge, is_zero, mont_mul, sub_mod, to_be_bytes, Backend, Limbs, N_CTX,
 };
 
 /// n - 2 (Fermat inversion exponent, little-endian limbs).
@@ -21,7 +20,7 @@ const N_MINUS_2: Limbs = [
 
 /// A scalar modulo n, kept in Montgomery form (a*R mod n).
 pub struct Sc<B: Backend> {
-    pub v: Limbs,
+    pub(crate) v: Limbs,
     _b: PhantomData<B>,
 }
 
@@ -32,7 +31,7 @@ impl<B: Backend> Copy for Sc<B> {}
 
 impl<B: Backend> Sc<B> {
     #[inline]
-    pub const fn from_limbs(v: Limbs) -> Self {
+    pub(crate) const fn from_limbs(v: Limbs) -> Self {
         Self {
             v,
             _b: PhantomData,
@@ -120,6 +119,3 @@ pub fn reduce_p_to_n(x: &Limbs) -> Limbs {
         *x
     }
 }
-
-#[allow(dead_code)]
-pub fn _ctx(_c: &MontCtx) {}

@@ -8,6 +8,9 @@
 use crate::mont::mont_mul_rust;
 use crate::mont::Limbs;
 
+#[cfg(all(target_arch = "riscv32", not(target_feature = "m")))]
+compile_error!("p256-rv32 assembly backend requires the M extension (RV32IM)");
+
 #[cfg(target_arch = "riscv32")]
 core::arch::global_asm!(include_str!("mont_mul.S"));
 
