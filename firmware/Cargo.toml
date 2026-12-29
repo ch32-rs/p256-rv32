@@ -12,7 +12,7 @@ publish = false
 [workspace]
 
 [dependencies]
-p256-rv32 = { path = "../p256-rv32" }
+p256-rv32 = { path = "../p256-rv32", features = ["highcode"] }
 ch5xx-hal = { path = "../../ch5xx-hal", features = ["ch582", "rt", "memory-x"] }
 panic-halt = "1.0"
 qingke = "0.8.4"

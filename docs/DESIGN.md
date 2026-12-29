@@ -39,10 +39,12 @@ reference Rust implementation or the assembly routine at compile time.
   `a4` (u); `t0–t6` are temporaries.
 - Each 32×32→64 product is `mul` + `mulhu`; carries are propagated with `sltu` + `add`
   (RV32IMAC has no `addc` and no `UMAAL` like Cortex-M4).
-- The routine is placed in `.highcode`; `qingke-rt` copies that section from flash to RAM
-  at boot. This is the single biggest performance factor on QingKe V4A (no I-cache):
-  ~1.6k unrolled instructions executed from flash are dominated by flash wait states
-  (13,204 cycles/mul vs 2,457 from RAM at 80 MHz).
+- Section placement is a cargo feature: with `highcode` the routine goes to `.highcode`
+  (which `qingke-rt` copies from flash to RAM at boot); without it, it is a normal
+  `.text` function. On QingKe V4A (no I-cache) this is the single biggest performance
+  factor: ~1.6k unrolled instructions executed from flash are dominated by flash wait
+  states (13,204 cycles/mul vs 2,457 from RAM at 80 MHz). The benchmark firmware enables
+  the feature.
 
 ### Host builds
 

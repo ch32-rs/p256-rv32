@@ -11,15 +11,32 @@ use crate::mont::Limbs;
 #[cfg(all(target_arch = "riscv32", not(target_feature = "m")))]
 compile_error!("p256-rv32 assembly backend requires the M extension (RV32IM)");
 
-#[cfg(target_arch = "riscv32")]
-core::arch::global_asm!(include_str!("mont_mul.S"));
+// The routine is position-independent; only the section differs.
+// With the `highcode` feature it goes into `.highcode`, which WCH QingKe
+// runtime crates (qingke-rt/ch5xx-hal/ch32-hal) copy from flash to RAM at boot.
+// Without the feature it is an ordinary .text function (portable toolchains).
+#[cfg(all(target_arch = "riscv32", target_feature = "m", feature = "highcode"))]
+core::arch::global_asm!(
+    ".section .highcode, \"ax\"",
+    include_str!("mont_mul.inc")
+);
 
-#[cfg(target_arch = "riscv32")]
+#[cfg(all(
+    target_arch = "riscv32",
+    target_feature = "m",
+    not(feature = "highcode")
+))]
+core::arch::global_asm!(
+    ".section .text.p256_mont_mul_asm, \"ax\"",
+    include_str!("mont_mul.inc")
+);
+
+#[cfg(all(target_arch = "riscv32", target_feature = "m"))]
 extern "C" {
     fn p256_mont_mul_asm(a: *const u32, b: *const u32, m: *const u32, out: *mut u32, n0: u32);
 }
 
-#[cfg(target_arch = "riscv32")]
+#[cfg(all(target_arch = "riscv32", target_feature = "m"))]
 #[inline(never)]
 pub fn mont_mul_asm(a: &Limbs, b: &Limbs, m: &Limbs, n0: u32) -> Limbs {
     let mut out = [0u32; 8];
@@ -35,7 +52,7 @@ pub fn mont_mul_asm(a: &Limbs, b: &Limbs, m: &Limbs, n0: u32) -> Limbs {
     out
 }
 
-#[cfg(not(target_arch = "riscv32"))]
+#[cfg(not(all(target_arch = "riscv32", target_feature = "m")))]
 pub fn mont_mul_asm(a: &Limbs, b: &Limbs, m: &Limbs, n0: u32) -> Limbs {
     mont_mul_rust(a, b, m, n0)
 }

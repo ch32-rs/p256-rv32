@@ -4,8 +4,10 @@ NIST P-256 (secp256r1) ECDSA and ECDH for 32-bit RISC-V microcontrollers, with a
 pure-Rust backend and a hand-written RV32IMAC assembly backend, plus an on-board
 benchmark on the WCH CH582.
 
-`no_std`, allocation-free, no external assembler or `build.rs`. This is a correctness and
-performance baseline, not a side-channel-hardened implementation (see Limitations).
+`no_std`, allocation-free, no external assembler or `build.rs`. The Rust backend is
+portable to any 32-bit target; the RV32IMAC assembly backend is selected automatically on
+`riscv32` + M-extension targets and falls back to Rust elsewhere. This is a correctness
+and performance baseline, not a side-channel-hardened implementation (see Limitations).
 
 ## Status
 
@@ -50,7 +52,12 @@ The nonce must be secret, unique per key, and uniformly random in `1..n-1`
 (RFC 6979 deterministic nonces are a valid source).
 
 `RustBackend` is portable and works on any 32-bit target; `AsmBackend` has a real RV32
-implementation and falls back to the Rust one on other architectures.
+implementation and falls back to the Rust one on non-RV32IM targets.
+
+Feature `highcode` (off by default): places the assembly routine in `.highcode` instead
+of `.text`. WCH QingKe runtime crates (`qingke-rt` / `ch5xx-hal` / `ch32-hal`) copy that
+section to RAM at boot. Recommended on CH582/CH592 (no I-cache — see benchmark); leave it
+off for generic toolchains that do not know the `.highcode` section.
 
 Validation: `sign` and `public_key` require `1 <= d, k < n` and `sign` returns `None` if
 `r == 0` or `s == 0`; `verify` and `ecdh` reject non-canonical coordinates (`>= p`),
@@ -82,7 +89,8 @@ self-test is the authoritative asm result.
 No debug output in the timing path: the firmware links no `defmt`/RTT, prints nothing,
 and no debugger is attached while it runs. Cycle counts come from the core SysTick
 counter around the measured loops; results are stored to a RAM array and read once
-with `probe-rs read` after the firmware has finished.
+with `probe-rs read` after the firmware has finished. The firmware enables the crate's
+`highcode` feature.
 
 | operation | Rust (cycles) | Rust (time) | Asm in RAM (cycles) | Asm (time) | speed-up |
 |---|---:|---:|---:|---:|---:|
@@ -116,8 +124,8 @@ p256-rv32/              no_std library crate (publishable)
   src/field.rs          GF(p) elements
   src/scalar.rs         scalars mod n
   src/ec.rs             Jacobian curve arithmetic, ECDSA, ECDH
-  src/asm.rs            AsmBackend wrapper
-  src/mont_mul.S        fully unrolled RV32IMAC Montgomery multiply (.highcode)
+  src/asm.rs            AsmBackend wrapper (section placement / feature gate)
+  src/mont_mul.inc      fully unrolled RV32IMAC Montgomery multiply
   tests/p256_test.rs    NIST vector + RustCrypto cross-check (host)
 firmware/               CH582 benchmark firmware (ch5xx-hal; separate workspace)
 docs/DESIGN.md          implementation notes
@@ -177,7 +185,8 @@ probe-rs read --chip-description-path ./ch582.yaml --chip CH582 \
 - `sign` takes the nonce `k` from the caller; no built-in TRNG or RFC 6979. Key generation
   also requires caller-provided randomness.
 - Assembly backend is validated on CH582 (QingKe V4A); CH592/CH583 use the same core family
-  but have not been run on hardware.
+  but have not been run on hardware. Remember to enable the `highcode` feature on CH58x/59x;
+  without it the assembly runs from flash and is slower than the Rust loops (no I-cache).
 - Scalar multiplication and field inversion are straightforward (not wNAF / not
   batch-inverted); see benchmark notes for expected gains.
 - Not constant-time: scalar multiplication branches on scalar bits and modular reduction

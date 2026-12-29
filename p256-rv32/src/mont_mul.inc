@@ -1,11 +1,10 @@
 // Hand-written RV32IMAC CIOS Montgomery multiply (Montgomery, 8x32-bit limbs).
 // C ABI: a0=a, a1=b, a2=m(out of args after init), a3=out, a4=n0.
-// Placed in .highcode so qingke-rt copies it into RAM: the QingKe V4A has no
-// I-cache and executing ~1.6k unrolled instructions from flash at 80 MHz is
-// dominated by flash wait states (~5x slower than RAM).
-.section .highcode, "ax"
+// Section placement is chosen by the wrapper in asm.rs: by default .text
+// (flash); with the `highcode` feature .highcode, which qingke-rt copies into
+// RAM. The QingKe V4A has no I-cache and executing ~1.6k unrolled instructions
+// from flash at 80 MHz is dominated by flash wait states (~5x slower than RAM).
 .global p256_mont_mul_asm
-.balign 4
 p256_mont_mul_asm:
     addi sp, sp, -48
     sw s2, 0(sp)
