@@ -161,6 +161,26 @@ fn selftest() -> u32 {
             }
         }
     }
+    // Vectors hitting the (t8 == 0, borrow == 0) conditional-subtract branch:
+    // a*b = R + k*m  =>  (a*b)*R^-1 = 1 with CIOS result m + 1.
+    {
+        let six = [6u32, 0, 0, 0, 0, 0, 0, 0];
+        let five = [5u32, 0, 0, 0, 0, 0, 0, 0];
+        let bp6 = [
+            0x5555_5555, 0x5555_5555, 0x5555_5555, 0x0000_0000, 0x0000_0000, 0x0000_0000,
+            0xaaaa_aaab, 0x7fff_ffff,
+        ];
+        let bn5 = [
+            0x65ad_6ddd, 0x9725_288d, 0x87d1_861a, 0x58fa_feef, 0x6666_6666, 0x6666_6666,
+            0x3333_3333, 0x6666_6666,
+        ];
+        for (a, b, ctx) in [(&six, &bp6, &P_CTX), (&five, &bn5, &N_CTX)] {
+            cases += 1;
+            if mont_mul_rust(a, b, &ctx.m, ctx.n0) != mont_mul_asm(a, b, &ctx.m, ctx.n0) {
+                bad += 1;
+            }
+        }
+    }
     put(12, cases);
     put(13, bad);
     if bad == 0 {

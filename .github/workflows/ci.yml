@@ -24,10 +24,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: riscv32imac-unknown-none-elf
+      # firmware is its own workspace (excluded from the library workspace) and
       # ch5xx-hal's build.rs expects a sibling ch5xx-data checkout.
       - run: |
           cd ..
           git clone --depth 1 https://github.com/ch32-rs/ch5xx-hal.git
           git clone --depth 1 https://github.com/ch32-rs/ch5xx-data.git
           cd ch5xx-hal && git checkout 10b3b5903f71ceaf0d3aee3a8f5d28aaa5679eeb
-      - run: cargo build --release --manifest-path firmware/Cargo.toml
+      - run: cd firmware && cargo build --release

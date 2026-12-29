@@ -144,9 +144,26 @@ fn rejects_invalid_inputs() {
     bad_qx[31] ^= 1;
     assert!(ecdh::<RustBackend>(&D, &bad_qx, &QY).is_none()); // off curve
 
-    // non-canonical coordinate: x = p is >= p and still a valid 32-byte value
-    assert!(verify::<RustBackend>(&Z, &Signature { r: R, s: S }, &P, &QY) == false);
-    assert!(ecdh::<RustBackend>(&D, &P, &QY).is_none());
+    // non-canonical coordinate: x = p maps to x = 0, and (0, Y0) IS a valid P-256
+    // point, so this distinguishes canonical-coordinate rejection from the curve
+    // check (an implementation that silently reduced x = p would accept it).
+    const Y0: [u8; 32] = hex!("66485c780e2f83d72433bd5d84a06bb6541c2af31dae871728bf856a174f93f4");
+    assert!(ecdh::<RustBackend>(&D, &zero, &Y0).is_some()); // (0, Y0) is on the curve
+    assert!(ecdh::<RustBackend>(&D, &P, &Y0).is_none()); // x = p rejected as non-canonical
+    assert!(!verify::<RustBackend>(&Z, &Signature { r: R, s: S }, &P, &Y0));
+
+    // sign: s == 0 path (choose z = -r*d mod n so s = k^-1*(z + r*d) = 0)
+    const Z_S_ZERO: [u8; 32] =
+        hex!("08ee301548cd9aa52ec3f69fd87f9c57bdf20e9f20419649d0e1b6c700f22e78");
+    assert!(sign::<RustBackend>(&Z_S_ZERO, &D, &K).is_none());
+
+    // z >= n reduces mod n: z = N behaves like z = 0
+    let s0 = sign::<RustBackend>(&zero, &D, &K).unwrap();
+    let sn = sign::<RustBackend>(&N, &D, &K).unwrap();
+    assert_eq!(s0, sn);
+
+    // verify: s = n rejected
+    assert!(!verify::<RustBackend>(&Z, &Signature { r: R, s: N }, &QX, &QY));
 
     // verify: r/s out of range and tampered signature
     let sig = Signature { r: R, s: S };

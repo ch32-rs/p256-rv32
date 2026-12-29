@@ -59,17 +59,17 @@ invalid-curve attacks). `Signature` is `Debug + PartialEq + Eq + Default`.
 
 ## Correctness
 
-Verified on host (6 tests: 2 unit + 4 integration) and on the CH582 board (self-test runs
+Verified on host (7 tests: 3 unit + 4 integration) and on the CH582 board (self-test runs
 before and separately from the timing loops):
 
 | Check | Result |
 |---|---|
 | Host: NIST P-256 vector (`d`, `k`, SHA-256("sample")) `r`/`s` bytes | pass |
 | Host: 8 random keys/messages cross-checked both ways with RustCrypto `p256` (sign, verify, public key, ECDH shared secret compared with `diffie_hellman`) | pass |
-| Host: invalid inputs rejected — `sign` with d/k = 0 or n, `verify` with r/s out of range, non-canonical x = p, off-curve key, `ecdh` invalid scalar / invalid peer key | pass |
-| Host: Montgomery add/sub/mul boundary vectors (0, 1, 2^255, p-2, p-1; expected values checked) and tampered signatures rejected | pass |
+| Host: invalid inputs rejected — `sign` with d/k = 0 or n, `verify` with r/s out of range, non-canonical x = p (tested with y of the valid point `(0, y0)` so it truly tests canonical rejection), off-curve key, `ecdh` invalid scalar / invalid peer key | pass |
+| Host: Montgomery add/sub/mul boundary vectors (0, 1, 2^255, p-2, p-1; expected values checked), both conditional-subtract branches including a `t8 == 0, borrow == 0` vector, `sign` with `s == 0`, `z >= n` reduction, `s = n` verify rejection, tampered signatures rejected | pass |
 | Board: NIST vector — pubkey/sign/verify on **both** Rust and asm backends | all pass (status bit 1..64) |
-| Board: `mont_mul` asm vs Rust, mod p and n — 256 random **plus 72 boundary** vectors (0, 1, 2, 2^255, m-2, m-1 pairs, full 256-bit range) | 328 cases, 0 mismatches |
+| Board: `mont_mul` asm vs Rust, mod p and n — 256 random **plus 72 boundary** vectors (0, 1, 2, 2^255, m-2, m-1 pairs, full 256-bit range) **plus 2 vectors** hitting `t8 == 0, borrow == 0` | 330 cases, 0 mismatches |
 | Board: differential ECDSA — random `d`/`k`/`z` drawn from the full `[1, n-1]` range, Rust vs asm pubkey and signature byte-identical, both verify | 3 cases, 0 failures |
 | Board: tampered signatures (flip r low bit, s low bit, r high bit) | 9 checks, 0 false accepts |
 | Board: overall status word | `0x1ff` (all checks pass) |
@@ -88,8 +88,8 @@ with `probe-rs read` after the firmware has finished.
 |---|---:|---:|---:|---:|---:|
 | `mont_mul` mod p | 8,782 | 109.8 µs | 2,407 | 30.1 µs | 3.65× |
 | `mont_mul` mod n | 8,782 | 109.8 µs | 2,407 | 30.1 µs | 3.65× |
-| ECDSA sign | 43,656,866 | 545.7 ms | 17,209,208 | 215.1 ms | 2.54× |
-| ECDSA verify | 55,574,886 | 694.7 ms | 21,414,446 | 267.7 ms | 2.60× |
+| ECDSA sign | 43,659,184 | 545.7 ms | 17,214,144 | 215.2 ms | 2.54× |
+| ECDSA verify | 55,575,166 | 694.7 ms | 21,420,522 | 267.8 ms | 2.59× |
 
 Setup: NIST vector, singleton scalar multiplication (naive double-and-add + Fermat
 inversion), 1000 field muls / 3 signs / 2 verifies per number.
@@ -119,24 +119,25 @@ p256-rv32/              no_std library crate (publishable)
   src/asm.rs            AsmBackend wrapper
   src/mont_mul.S        fully unrolled RV32IMAC Montgomery multiply (.highcode)
   tests/p256_test.rs    NIST vector + RustCrypto cross-check (host)
-firmware/               CH582 benchmark firmware (ch5xx-hal)
+firmware/               CH582 benchmark firmware (ch5xx-hal; separate workspace)
 docs/DESIGN.md          implementation notes
 ch582.yaml              minimal probe-rs target description for CH582
 ```
 
 ## Building and running the board benchmark
 
-Prerequisites: `wlink` (flashing) and `probe-rs` (reading RAM). The firmware's
-`ch5xx-hal` path dependency expects `ch5xx-hal` and `ch5xx-data` checkouts next to this
-repository; upstream `ch5xx-hal`'s `build.rs` resolves `../ch5xx-data` relative to itself.
+Prerequisites: `wlink` (flashing) and `probe-rs` (reading RAM). The library crate builds
+standalone; the firmware crate is excluded from the library workspace and its `ch5xx-hal`
+path dependency expects `ch5xx-hal` and `ch5xx-data` checkouts next to this repository
+(upstream `ch5xx-hal`'s `build.rs` resolves `../ch5xx-data` relative to itself).
 
 ```bash
 # Host tests
 cargo test -p p256-rv32 --release
 
-# Firmware (riscv32imac-unknown-none-elf)
+# Firmware (riscv32imac-unknown-none-elf; firmware is a separate workspace)
 (cd firmware && cargo build --release)
-ELF=target/riscv32imac-unknown-none-elf/release/p256-bench-fw
+ELF=firmware/target/riscv32imac-unknown-none-elf/release/p256-bench-fw
 
 # Flash
 wlink -d 1a86:8010:<serial> flash --chip CH582 --erase $ELF
@@ -145,8 +146,8 @@ wlink -d 1a86:8010:<serial> flash --chip CH582 --erase $ELF
 ADDR=$(llvm-nm $ELF | awk '/ B RESULTS$/{print "0x"$1}')
 probe-rs read --chip-description-path ./ch582.yaml --chip CH582 \
     --probe 1a86:8010:<serial> b32 $ADDR 18
-# 20001460: 50323536 000001ff 04c4b400 0000224e 00000967 0000224e 00000967 029a26a2
-# 20001480: 01069778 03500166 0146c22e deadbeef 00000148 00000000 00000003 00000000
+# 20001460: 50323536 000001ff 04c4b400 0000224e 00000967 0000224e 00000967 029a2fb0
+# 20001480: 0106aac0 0350027e 0146d9ea deadbeef 0000014a 00000000 00000003 00000000
 # 200014a0: 00000009 00000000
 ```
 

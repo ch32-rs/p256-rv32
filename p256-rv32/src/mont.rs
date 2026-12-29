@@ -306,6 +306,27 @@ mod tests {
         assert_eq!(sub_mod(&zero, &one, &P_CTX.m), P_MINUS_1);
     }
 
+    // Special vectors that make the CIOS result equal m + 1 (t8 == 0, borrow == 0),
+    // exercising the "subtract without borrow" branch of the conditional subtract:
+    //   (a*b) * R^-1 = 1  <=>  a*b = R + k*m
+    const BP_6: Limbs = [
+        0x5555_5555, 0x5555_5555, 0x5555_5555, 0x0000_0000,
+        0x0000_0000, 0x0000_0000, 0xaaaa_aaab, 0x7fff_ffff,
+    ];
+    const BN_5: Limbs = [
+        0x65ad_6ddd, 0x9725_288d, 0x87d1_861a, 0x58fa_feef,
+        0x6666_6666, 0x6666_6666, 0x3333_3333, 0x6666_6666,
+    ];
+
+    #[test]
+    fn mont_mul_subtract_without_borrow() {
+        let one = [1u32, 0, 0, 0, 0, 0, 0, 0];
+        let six = [6u32, 0, 0, 0, 0, 0, 0, 0];
+        let five = [5u32, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(mont_mul_rust(&six, &BP_6, &P_CTX.m, P_CTX.n0), one);
+        assert_eq!(mont_mul_rust(&five, &BN_5, &N_CTX.m, N_CTX.n0), one);
+    }
+
     #[test]
     fn mont_mul_boundary_vectors() {
         // Expected values computed with Python: (a*b*R^-1) mod p, R = 2^256.

@@ -1,13 +1,15 @@
 [package]
 name = "p256-bench-fw"
-version.workspace = true
-edition.workspace = true
-authors.workspace = true
-repository.workspace = true
-license.workspace = true
-description = "CH582 (QingKe V4A) on-board benchmark for p256-rv32"
+version = "0.1.0"
+edition = "2021"
+authors = ["Andelf <andelf@gmail.com>"]
+repository = "https://github.com/andelf/p256-rv32"
+license = "MIT"
 rust-version = "1.82"
+description = "CH582 (QingKe V4A) on-board benchmark for p256-rv32"
 publish = false
+
+[workspace]
 
 [dependencies]
 p256-rv32 = { path = "../p256-rv32" }

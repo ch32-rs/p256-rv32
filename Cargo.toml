@@ -1,5 +1,6 @@
 [workspace]
-members = ["p256-rv32", "firmware"]
+members = ["p256-rv32"]
+exclude = ["firmware"]
 resolver = "2"
 
 [workspace.package]
